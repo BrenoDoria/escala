@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Escala Áudio - Cobertura 15min</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    :root { --prim: #1a3c6e; --ok: #2e7d32; --erro: #c62828; --bg: #f4f6f9; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', sans-serif; background: var(--bg); padding: 20px; color: #333; }
+    .container { max-width: 1000px; margin: auto; background: #fff; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,.1); overflow: hidden; }
+    header { background: var(--prim); color: #fff; padding: 20px; text-align: center; }
+    header h1 { margin: 0; font-size: 1.5rem; }
+    .hora { font-size: .9rem; opacity: .9; margin-top: 5px; }
+    .controls { padding: 15px; background: #f0f2f5; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, button, select { padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }
+    input, select { flex: 1; min-width: 180px; }
+    button { background: var(--prim); color: #fff; border: none; cursor: pointer; font-weight: bold; }
+    button:hover { background: #0f2a50; }
+    .btn-pdf { background: #28a745; }
+    .btn-pdf:hover { background: #218838; }
+    .btn-limpar { background: #dc3545; }
+    .btn-limpar:hover { background: #c82333; }
+    .msg { text-align: center; padding: 20px; font-size: 1.1rem; }
+    .msg.loading { color: var(--prim); }
+    .msg.error { color: var(--erro); }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th { background: var(--prim); color: #fff; padding: 12px; text-align: left; font-weight: 600; }
+    td { padding: 12px; border-bottom: 1px solid #eee; cursor: pointer; }
+    tr:hover { background: #f5f9ff; }
+    .ok { color: var(--ok); font-weight: bold; }
+    .erro { color: var(--erro); font-weight: bold; }
+    .sala { color: #555; font-weight: 500; }
+    .footer { text-align: center; padding: 15px; background: #f0f2f5; font-size: .9rem; color: #666; }
+
+    .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,.5); justify-content: center; align-items: center; }
+    .modal-content { background: #fff; padding: 25px; border-radius: 12px; width: 90%; max-width: 500px; box-shadow: 0 10px 30px rgba(0,0,0,.2); }
+    .close { float: right; font-size: 1.8rem; cursor: pointer; color: #aaa; }
+    .close:hover { color: #000; }
+    .modal h3 { margin: 0 0 15px; color: var(--prim); }
+    .form-group { margin: 15px 0; }
+    label { display: block; margin-bottom: 6px; font-weight: 600; }
+    .btn-group { display: flex; gap: 10px; margin-top: 20px; }
+    .btn { flex: 1; padding: 10px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; }
+    .btn-primary { background: var(--prim); color: #fff; }
+    .btn-secondary { background: #ccc; color: #333; }
+
+    @media (max-width: 600px) {
+      .controls { flex-direction: column; }
+      input, button, select { width: 100%; }
+      td { position: relative; padding-left: 50%; }
+      td:before { content: attr(data-label); position: absolute; left: 12px; width: 45%; font-weight: bold; white-space: nowrap; }
+    }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <header>
+    <h1>Escala de Áudio - Cobertura 15min</h1>
+    <div class="hora" id="hora-atual">Carregando...</div>
+  </header>
+
+  <div class="controls">
+    <input type="text" id="busca" placeholder="Buscar operador..." onkeyup="filtrar()">
+    <button class="btn-pdf" onclick="gerarPDF()">Gerar PDF</button>
+    <button class="btn-limpar" onclick="limparTudo()">Limpar Tudo</button>
+  </div>
+
+  <div id="loading" class="msg loading">Carregando escala...</div>
+  <div id="erro" class="msg error" style="display:none;"></div>
+
+  <table id="tabela" style="display:none;">
+    <thead>
+      <tr>
+        <th>Operador</th>
+        <th>Sala Original</th>
+        <th>Horário Trabalho</th>
+        <th>Coberturas (15min)</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody id="corpo"></tbody>
+  </table>
+
+  <div class="footer">
+    Última atualização: <span id="ultima"></span>
+  </div>
+</div>
+
+<!-- Modal -->
+<div id="modal" class="modal">
+  <div class="modal-content">
+    <span class="close" onclick="fecharModal()">X</span>
+    <h3 id="modal-titulo">Ações</h3>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+/* ==============================
+   CONFIGURAÇÃO
+   ============================== */
+const API_URL = "https://sheets.googleapis.com/v4/spreadsheets/1smzyrRUnPZkfZGY-8EPDGg7Js8_6-nQ2xlpXgl8Orjw/values/escalaAudio!A:Z?key=AIzaSyA8yWyDVkekhaVdxCO7BuP3pjjjKTD-cDE";
+const HOJE = new Date().toLocaleDateString('pt-BR');
+const CHAVE_COBERTURAS = `cobertura_${HOJE}`;
+
+/* ==============================
+   OPERADORES (nome → ponto)
+   ============================== */
+const operadores = {
+  "Adson Miranda dos Anjos": "914.262",
+  "Alexander Rafael Carvalho Paim": "882.420",
+  "Alexandre Alves de Siqueira": "919.956",
+  "Alison Silva de Oliveira": "914.799",
+  "Allan Cosseti Ardisson": "919.895",
+  "Altamir Araújo da Silva": "881.758",
+  "Antonio Batista Ângelo": "999.134",
+  "Antonio Rodrigues Siqueira Filho": "917.486",
+  "Arley Carvalho Alves": "915.546",
+  "Breno Doria Felicio": "922.083",
+  "Bruno Fernandes Braga": "881.842",
+  "Bruno Rodrigues do Prado": "919.894",
+  "Bruno Vieira Rodrigues": "922.084",
+  "Carlos César Ferreira de Sousa": "5.250",
+  "Carlos Cesar José da Silva": "920.074",
+  "Carlos Eduardo Guedes da Silva": "882.174",
+  "Carlos Roberto de Paiva Miranda dos Santos": "922.498",
+  "Cláudio Marcelo do Nascimento": "882.421",
+  "Davi Aragão de Paula Gonçalves": "921.627",
+  "Douglas Batista da Silva": "920.077",
+  "Emmanuel do Amaral Idelfonso": "920.076",
+  "Emanuel Silveira Costa": "922.931",
+  "Eric Samuel do Ouro": "920.359",
+  "Erika Fedosseeff Auler": "921.672",
+  "Eromilson Monteiro dutra Chaves": "882.134",
+  "Evellyn Mendes de Souza Nunes": "915.974",
+  "Felipe Omena Vasconcellos de Assis": "919.593",
+  "Fernando de Sousa Vasconcelos": "914.382",
+  "Flávio Lima Câmara": "882.218",
+  "Francisco de Assis da Silva Sales": "888.744",
+  "Francisco Juniel Sousa e Silva": "915.547",
+  "Geraldo Ribeiro de Souza Filho": "888.010",
+  "Gildo Marques da Silva": "920.092",
+  "Gilson Gomes da Silva": "882.541",
+  "Gilson Gustavo de Paiva Oliveira": "5.254",
+  "Gleisson Carlos Pereira da Silva": "914.815",
+  "Guilherme Malheiro da Rocha Pinto": "4.224",
+  "Helyeber Feitosa Ferreira": "919.899",
+  "Hilton Severiano Ferreira": "922.678",
+  "Huelisson Amancio de Moraes Silva": "881.596",
+  "Igor Mendes dos Santos": "921.292",
+  "Isaias Pereira Soares": "919.903",
+  "Joel Luiz de Sá Silva": "920.353",
+  "Joel Pereira Santos": "882.652",
+  "Joilson Santos de Jesus": "920.123",
+  "Jônatas Soares de Andrade": "881.598",
+  "José Nilton Abraão de Sousa": "920.352",
+  "Juliano Gustavo Pedro de Oliveira": "882.053",
+  "Kely Berlinck Freire": "919.896",
+  "Kleber de Araújo Moura": "888.397",
+  "Leandro Calixto da Silva": "917.992",
+  "Leandro Silva Lima Alves": "921.291",
+  "Leonardo Augusto de Freitas": "882.688",
+  "Letícia Santana Araújo": "920.816",
+  "Lívia Maria de Souza": "916.391",
+  "Lucas Lima Lira": "919.897",
+  "Lucas Ribeiro dos Santos": "919.904",
+  "Luciano de Freitas Silva": "881.452",
+  "Luis Eduardo Campos Moreira": "919.898",
+  "Luiz Henrique Reis de Lima": "888.226",
+  "Marcelo Bruno Rezende Costa": "882.728",
+  "Marcelo Gomes da Silva": "918.923",
+  "Marco Antonio Baldresca Lambert de Brito": "5.261",
+  "Marco Antônio Felício Júnior": "915.553",
+  "Marcos Borges de Souza": "920.075",
+  "Marcus Aurélius Fernandes de Moura": "888.219",
+  "Massilon Alves de Sousa Filho": "919.905",
+  "Mateus da Silva Lima": "922.278",
+  "Matheus Gabriel Damasceno Dias": "920.354",
+  "Matheus Henrique Felix Barbosa": "922.082",
+  "Orlando Villavicencio Venegas": "882.673",
+  "Pedro Henrique Candido Boaventura": "920.124",
+  "Péricles Cruz da Silva": "881.892",
+  "Priscilla Amorim dos Santos Rodrigues": "7.914",
+  "Rafael Queiroz Lemos de Oliveira": "881.782",
+  "Reynaldo Jessé Rodrigues da Silva": "888.131",
+  "Richard Rodrigues dos Santos": "921.026",
+  "Roberio Antunes Simionato": "5.266",
+  "Rodrigo Fonseca Shiratori": "5.272",
+  "Rondney Rodrigues Alves Sousa": "881.174",
+  "Rosivan Augustinho Pereira": "882.518",
+  "Thiago Veríssimo Cabral Freitas": "922.497",
+  "Waleria Bastos Cardoso": "915.570",
+  "Wanderson Balzan de Sousa": "918.679",
+  "Wellington Jorge Souza Mendes": "881.179",
+  "Wendel Vieira da Costa": "919.907",
+  "Wesley Laécio da Silva Costa": "882.054",
+  "Wesley Maurício Ribeiro França": "888.217",
+  "Willian Neves da Silva": "888.230",
+  "Wirlem Silva Alves": "919.906"
+};
+
+const todosOperadores = Object.keys(operadores);
+
+/* ==============================
+   HORÁRIOS DE TRABALHO (CORRIGIDOS)
+   ============================== */
+let horariosTrabalho = JSON.parse(localStorage.getItem('horariosAudio') || '{}');
+if (Object.keys(horariosTrabalho).length === 0) {
+  horariosTrabalho = {
+    "Adson Miranda dos Anjos": "14:00-20:15",
+    "Alexander Rafael Carvalho Paim": "08:00-14:15",
+    "Alexandre Alves de Siqueira": "08:00-14:15",
+    "Alison Silva de Oliveira": "08:00-14:15",
+    "Allan Cosseti Ardisson": "14:00-20:15",
+    "Altamir Araújo da Silva": "14:00-20:15",
+    "Antonio Batista Ângelo": "08:00-14:15",
+    "Antonio Rodrigues Siqueira Filho": "14:00-20:15",
+    "Arley Carvalho Alves": "14:00-20:15",
+    "Breno Doria Felicio": "14:00-20:15",
+    "Bruno Fernandes Braga": "14:00-20:15",
+    "Bruno Rodrigues do Prado": "14:00-20:15",
+    "Bruno Vieira Rodrigues": "14:00-20:15",
+    "Carlos César Ferreira de Sousa": "14:00-20:15",
+    "Carlos Cesar José da Silva": "08:00-14:15",
+    "Carlos Eduardo Guedes da Silva": "08:00-14:15",
+    "Carlos Roberto de Paiva Miranda dos Santos": "08:00-14:15",
+    "Cláudio Marcelo do Nascimento": "14:00-20:15",
+    "Davi Aragão de Paula Gonçalves": "08:00-14:15",
+    "Douglas Batista da Silva": "14:00-20:15",
+    "Emmanuel do Amaral Idelfonso": "14:00-20:15",
+    "Emanuel Silveira Costa": "14:00-20:15",
+    "Eric Samuel do Ouro": "08:00-14:15",
+    "Erika Fedosseeff Auler": "14:00-20:15",
+    "Eromilson Monteiro dutra Chaves": "14:00-20:15",
+    "Evellyn Mendes de Souza Nunes": "08:00-14:15",
+    "Felipe Omena Vasconcellos de Assis": "08:00-14:15",
+    "Fernando de Sousa Vasconcelos": "08:00-14:15",
+    "Flávio Lima Câmara": "08:00-14:15",
+    "Francisco de Assis da Silva Sales": "08:00-14:15",
+    "Francisco Juniel Sousa e Silva": "08:00-14:15",
+    "Geraldo Ribeiro de Souza Filho": "08:00-14:15",
+    "Gildo Marques da Silva": "08:00-14:15",
+    "Gilson Gomes da Silva": "08:00-14:15",
+    "Gilson Gustavo de Paiva Oliveira": "08:00-14:15",
+    "Gleisson Carlos Pereira da Silva": "14:00-20:15",
+    "Guilherme Malheiro da Rocha Pinto": "08:00-14:15",
+    "Helyeber Feitosa Ferreira": "08:00-14:15",
+    "Hilton Severiano Ferreira": "14:00-20:15",
+    "Huelisson Amancio de Moraes Silva": "08:00-14:15",
+    "Igor Mendes dos Santos": "08:00-14:15",
+    "Isaias Pereira Soares": "14:00-20:15",
+    "Joel Luiz de Sá Silva": "14:00-20:15",
+    "Joel Pereira Santos": "08:00-14:15",
+    "Joilson Santos de Jesus": "08:00-14:15",
+    "Jônatas Soares de Andrade": "08:00-14:15",
+    "José Nilton Abraão de Sousa": "14:00-20:15",
+    "Juliano Gustavo Pedro de Oliveira": "14:00-20:15",
+    "Kely Berlinck Freire": "14:00-20:15",
+    "Kleber de Araújo Moura": "08:00-14:15",
+    "Leandro Calixto da Silva": "14:00-20:15",
+    "Leandro Silva Lima Alves": "14:00-20:15",
+    "Leonardo Augusto de Freitas": "14:00-20:15",
+    "Letícia Santana Araújo": "08:00-14:15",
+    "Lívia Maria de Souza": "08:00-14:15",
+    "Lucas Lima Lira": "08:00-14:15",
+    "Lucas Ribeiro dos Santos": "08:00-14:15",
+    "Luciano de Freitas Silva": "08:00-14:15",
+    "Luis Eduardo Campos Moreira": "08:00-14:15",
+    "Luiz Henrique Reis de Lima": "08:00-14:15",
+    "Marcelo Bruno Rezende Costa": "08:00-14:15",
+    "Marcelo Gomes da Silva": "08:00-14:15",
+    "Marco Antonio Baldresca Lambert de Brito": "08:00-14:15",
+    "Marco Antônio Felício Júnior": "08:00-14:15",
+    "Marcos Borges de Souza": "14:00-20:15",
+    "Marcus Aurélius Fernandes de Moura": "14:00-20:15",
+    "Massilon Alves de Sousa Filho": "08:00-14:15",
+    "Mateus da Silva Lima": "08:00-14:15",
+    "Matheus Gabriel Damasceno Dias": "08:00-14:15",
+    "Matheus Henrique Felix Barbosa": "14:00-20:15",
+    "Orlando Villavicencio Venegas": "14:00-20:15",
+    "Pedro Henrique Candido Boaventura": "08:00-14:15",
+    "Péricles Cruz da Silva": "08:00-14:15",
+    "Priscilla Amorim dos Santos Rodrigues": "08:00-14:15",
+    "Rafael Queiroz Lemos de Oliveira": "08:00-14:15",
+    "Reynaldo Jessé Rodrigues da Silva": "08:00-14:15",
+    "Richard Rodrigues dos Santos": "08:00-14:15",
+    "Roberio Antunes Simionato": "08:00-14:15",
+    "Rodrigo Fonseca Shiratori": "08:00-14:15",
+    "Rondney Rodrigues Alves Sousa": "08:00-14:15",
+    "Rosivan Augustinho Pereira": "14:00-20:15",
+    "Thiago Veríssimo Cabral Freitas": "14:00-20:15",
+    "Waleria Bastos Cardoso": "08:00-14:15",
+    "Wanderson Balzan de Sousa": "08:00-14:15",
+    "Wellington Jorge Souza Mendes": "08:00-14:15",
+    "Wendel Vieira da Costa": "08:00-14:15",
+    "Wesley Laécio da Silva Costa": "08:00-14:15",
+    "Wesley Maurício Ribeiro França": "08:00-14:15",
+    "Willian Neves da Silva": "14:00-20:15",
+    "Wirlem Silva Alves": "08:00-14:15"
+  };
+  localStorage.setItem('horariosAudio', JSON.stringify(horariosTrabalho));
+}
+
+/* ==============================
+   COBERTURAS DO DIA
+   ============================== */
+let coberturas = JSON.parse(localStorage.getItem(CHAVE_COBERTURAS) || '[]');
+
+/* ==============================
+   VARIÁVEIS GLOBAIS
+   ============================== */
+let escaladosHoje = new Set();
+let salasOriginais = new Set();
+let mapaSalaOperador = {};
+
+/* ==============================
+   FUNÇÃO: ESTÁ NO HORÁRIO?
+   ============================== */
+function estaNoHorario(nome) {
+  const horario = horariosTrabalho[nome] || '08:00-14:15';
+  const [ini, fim] = horario.split('-');
+  const [hi, mi] = ini.split(':').map(Number);
+  const [hf, mf] = fim.split(':').map(Number);
+
+  const agora = new Date();
+
+  // --- DATA E HORA ATUAIS ---
+  const inicioTurno = new Date();
+  inicioTurno.setHours(hi, mi, 0, 0);
+
+  const fimTurno = new Date();
+  fimTurno.setHours(hf, mf, 0, 0);
+
+  // --- LIBERAÇÃO GERAL A PARTIR DAS 07:00 ---
+  const LIBERACAO_GERAL = new Date();
+  LIBERACAO_GERAL.setHours(12, 0, 0, 0); // 07:00 da manhã
+
+  if (agora >= LIBERACAO_GERAL) {
+    // A PARTIR DAS 07:00 → TODOS APARECEM (mesmo se o turno ainda não começou)
+    return true;
+  }
+
+  // --- ANTES DAS 07:00 → SÓ QUEM JÁ ESTÁ NO HORÁRIO ---
+  if (fim === "14:15" && agora > fimTurno) {
+    return false; // Manhã: some após 14:15
+  }
+
+  return agora >= inicioTurno && agora <= fimTurno;
+}
+
+/* ==============================
+   CARREGAR PLANILHA
+   ============================== */
+async function carregarEscala() {
+  const loading = document.getElementById('loading');
+  const erro = document.getElementById('erro');
+  const tabela = document.getElementById('tabela');
+
+  try {
+    loading.style.display = 'block';
+    erro.style.display = 'none';
+    tabela.style.display = 'none';
+
+    const res = await fetch(API_URL);
+    if (!res.ok) throw new Error('Falha na API');
+    const data = await res.json();
+    const rows = data.values || [];
+
+    const headers = rows[0];
+    const idxNome = headers.indexOf('colaboradorAudio');
+    const idxLocal = headers.indexOf('local');
+    const idxData = headers.indexOf('dataEvento');
+
+    escaladosHoje.clear();
+    salasOriginais.clear();
+    mapaSalaOperador = {};
+
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (row[idxData] === HOJE && row[idxNome]) {
+        const nome = row[idxNome].trim();
+        escaladosHoje.add(nome);
+        if (row[idxLocal]) {
+          const sala = row[idxLocal].trim();
+          salasOriginais.add(sala);
+          mapaSalaOperador[nome] = { sala, hora: row[headers.indexOf('horaPrevista')] || '' };
+        }
+      }
+    }
+
+    montarTabela();
+    loading.style.display = 'none';
+    tabela.style.display = 'table';
+  } catch (e) {
+    loading.style.display = 'none';
+    erro.style.display = 'block';
+    erro.textContent = 'Erro: ' + e.message;
+  }
+}
+
+/* ==============================
+   MONTAR TABELA (COM FILTRO DE HORÁRIO)
+   ============================== */
+function montarTabela() {
+  const corpo = document.getElementById('corpo');
+  corpo.innerHTML = '';
+
+  const agora = new Date();
+
+  todosOperadores.sort().forEach(nome => {
+    const escaladoOriginal = escaladosHoje.has(nome);
+    const deveAparecer = escaladoOriginal || estaNoHorario(nome);
+
+    if (!deveAparecer) return;
+
+    const minhasCoberturas = coberturas.filter(c => c.operador === nome);
+    const estaEscalado = escaladoOriginal || minhasCoberturas.length > 0;
+    const info = mapaSalaOperador[nome] || { sala: '-', hora: '' };
+    const horario = horariosTrabalho[nome] || '08:00-14:15';
+
+    const coberturaTexto = minhasCoberturas.length > 0
+      ? minhasCoberturas.map(c => `${c.sala} (${c.horario})`).join('<br>')
+      : '-';
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td data-label="Operador" onclick="abrirModal('${nome}')"><strong>${nome}</strong></td>
+      <td data-label="Sala" class="sala">${info.sala}</td>
+      <td data-label="Horário">${horario.replace('-', ' às ')}</td>
+      <td data-label="Coberturas">${coberturaTexto}</td>
+      <td data-label="Status" class="${estaEscalado ? 'erro' : 'ok'}">${estaEscalado ? 'Escalado' : 'Disponível'}</td>
+    `;
+    corpo.appendChild(tr);
+  });
+
+  document.getElementById('hora-atual').textContent = `Horário atual: ${agora.toLocaleTimeString()}`;
+  document.getElementById('ultima').textContent = agora.toLocaleTimeString();
+}
+
+/* ==============================
+   MODAL (mantido igual)
+   ============================== */
+function abrirModal(nome) {
+  const modal = document.getElementById('modal');
+  const titulo = document.getElementById('modal-titulo');
+  const body = document.getElementById('modal-body');
+  titulo.textContent = `Ações para: ${nome}`;
+
+  const escaladoOriginal = escaladosHoje.has(nome);
+  const horario = horariosTrabalho[nome] || '08:00-14:15';
+  const [ini, fim] = horario.split('-');
+
+  const salasUsadas = new Set(coberturas.map(c => c.sala));
+  const salasDisponiveis = Array.from(salasOriginais).filter(s => !salasUsadas.has(s));
+
+  let html = `
+    <div class="form-group">
+      <label>Horário de trabalho:</label>
+      <input type="text" id="novo-horario" value="${horario}" placeholder="08:00-14:15">
+      <button class="btn btn-primary" style="margin-top:8px;width:100%" onclick="alterarHorario('${nome}')">Alterar</button>
+    </div>
+  `;
+
+  if (!escaladoOriginal && salasDisponiveis.length > 0) {
+    html += `
+      <div class="form-group">
+        <label>Adicionar cobertura (15 min):</label>
+        <select id="sala-cobertura">
+          <option value="">Selecione a sala</option>
+          ${salasDisponiveis.map(s => `<option value="${s}">${s}</option>`).join('')}
+        </select>
+        <input type="text" id="hora-inicio" placeholder="10:00" style="margin-top:8px;">
+        <button class="btn btn-primary" style="margin-top:8px;width:100%" onclick="escalarCobertura('${nome}', '${ini}', '${fim}')">
+          Adicionar 15min
+        </button>
+      </div>
+    `;
+  } else if (escaladoOriginal) {
+    html += `<p><strong>Operador já escalado na planilha.</strong></p>`;
+  } else {
+    html += `<p><strong>Nenhuma sala disponível para cobertura.</strong></p>`;
+  }
+
+  body.innerHTML = html;
+  modal.style.display = 'flex';
+}
+
+function fecharModal() {
+  document.getElementById('modal').style.display = 'none';
+}
+
+/* ==============================
+   ALTERAR HORÁRIO
+   ============================== */
+function alterarHorario(nome) {
+  const input = document.getElementById('novo-horario');
+  const valor = input.value.trim();
+  if (/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(valor)) {
+    horariosTrabalho[nome] = valor;
+    localStorage.setItem('horariosAudio', JSON.stringify(horariosTrabalho));
+    alert(`Horário alterado: ${valor.replace('-', ' às ')}`);
+    montarTabela();
+    fecharModal();
+  } else {
+    alert('Formato: 08:00-14:15');
+  }
+}
+
+/* ==============================
+   ESCALAR COBERTURA
+   ============================== */
+function escalarCobertura(nome, ini, fim) {
+  const sala = document.getElementById('sala-cobertura').value;
+  const horaInicio = document.getElementById('hora-inicio').value.trim();
+
+  if (!sala) return alert('Selecione uma sala');
+  if (!/^\d{2}:\d{2}$/.test(horaInicio)) return alert('Hora inválida! Use: 10:00');
+
+  const [hi, mi] = horaInicio.split(':').map(Number);
+  const [hTrabIni, mTrabIni] = ini.split(':').map(Number);
+  const [hTrabFim, mTrabFim] = fim.split(':').map(Number);
+
+  const inicioCob = new Date(); inicioCob.setHours(hi, mi, 0, 0);
+  const fimCob = new Date(inicioCob); fimCob.setMinutes(fimCob.getMinutes() + 15);
+
+  const inicioTrab = new Date(); inicioTrab.setHours(hTrabIni, mTrabIni, 0, 0);
+  const fimTrab = new Date(); fimTrab.setHours(hTrabFim, mTrabFim, 0, 0);
+
+  if (inicioCob < inicioTrab || fimCob > fimTrab) {
+    return alert('Cobertura fora do expediente!');
+  }
+
+  const horario15 = `${horaInicio}-${String(fimCob.getHours()).padStart(2,'0')}:${String(fimCob.getMinutes()).padStart(2,'0')}`;
+
+  coberturas.push({ operador: nome, sala, horario: horario15, data: HOJE });
+  localStorage.setItem(CHAVE_COBERTURAS, JSON.stringify(coberturas));
+  alert(`${nome} escalado para ${sala} das ${horario15}`);
+  montarTabela();
+  fecharModal();
+}
+
+/* ==============================
+   LIMPAR TUDO
+   ============================== */
+function limparTudo() {
+  if (confirm('Tem certeza? Isso apagará TODAS as coberturas de hoje.')) {
+    coberturas = [];
+    localStorage.removeItem(CHAVE_COBERTURAS);
+    montarTabela();
+    alert('Todas as coberturas foram apagadas.');
+  }
+}
+
+/* ==============================
+   GERAR PDF
+   ============================== */
+function gerarPDF() {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  const hojeFormatado = HOJE.replace(/\//g, '-');
+
+  doc.setFontSize(16);
+  doc.text(`Relatório de Coberturas - ${HOJE}`, 20, 25);
+
+  let y = 45;
+  doc.setFontSize(11);
+  doc.text('Operador', 20, y);
+  doc.text('Sala', 90, y);
+  doc.text('Horário (15min)', 140, y);
+  y += 10;
+
+  const registros = coberturas.filter(c => c.data === HOJE);
+  if (registros.length === 0) {
+    doc.setFontSize(10);
+    doc.text('Nenhuma cobertura registrada.', 20, y);
+  } else {
+    registros.forEach(c => {
+      doc.setFontSize(10);
+      doc.text(c.operador.substring(0, 25), 20, y);
+      doc.text(c.sala, 90, y);
+      doc.text(c.horario, 140, y);
+      y += 8;
+    });
+  }
+
+  doc.save(`cobertura_${hojeFormatado}.pdf`);
+}
+
+/* ==============================
+   BUSCA
+   ============================== */
+function filtrar() {
+  const termo = document.getElementById('busca').value.toLowerCase();
+  document.querySelectorAll('#corpo tr').forEach(tr => {
+    tr.style.display = tr.textContent.toLowerCase().includes(termo) ? '' : 'none';
+  });
+}
+
+/* ==============================
+   ATUALIZAÇÃO EM TEMPO REAL
+   ============================== */
+setInterval(() => {
+  const agora = new Date();
+  document.getElementById('hora-atual').textContent = `Horário atual: ${agora.toLocaleTimeString()}`;
+  montarTabela(); // Atualiza visibilidade a cada segundo
+}, 1000);
+
+window.onload = () => {
+  carregarEscala();
+  setInterval(carregarEscala, 5 * 60 * 1000);
+};
+
+window.onclick = (e) => {
+  if (e.target === document.getElementById('modal')) fecharModal();
+};
+</script>
+
+<footer class="author-signature">
+        © 2025 BrenoDoria
+    </footer>
+
+</body>
+</html>
